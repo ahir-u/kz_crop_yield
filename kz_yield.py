@@ -1,13 +1,14 @@
 """
 Weather, NDVI, harvested area and cereal yield in Kazakhstan's regions.
 
-Install:  pip install pandas numpy scikit-learn matplotlib requests openpyxl xlrd
-Step 1:   python kz_yield.py --inspect   (shows sheet names and first rows)
-Step 2:   set FILES below, then: python kz_yield.py
+Install:  pip install pandas numpy scikit-learn matplotlib requests openpyxl xlrd catboost
+Step 1:   python3 kz_yield.py --inspect   (shows sheet names and first rows)
+Step 2:   set FILES below, then: python3 kz_yield.py
 """
 import re
 import sys
 import time
+from itertools import product
 from pathlib import Path
 
 import matplotlib
@@ -16,16 +17,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import requests
+from catboost import CatBoostRegressor
+from sklearn.base import clone
+from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from itertools import product
-
-from sklearn.base import clone
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-
-from catboost import CatBoostRegressor
 
 # ---------------- SETTINGS: edit these ----------------
 # (path, sheet). Choose the sheet for cereals and legumes. Regions in rows, years in columns.
@@ -67,9 +65,16 @@ PATTERNS = [
     ("East Kazakhstan", r"восточно|шығыс|shygys|shyghys|east|абай|abai|abay"),
 ]
 
-
 # Cyrillic letters that look like Latin ones (the tables contain e.g. a Cyrillic "A" in "Aktobe")
 LOOKALIKES = str.maketrans("аеорсухкм", "aeopcyxkm")
+
+# Spelling variants of the same administrative unit across the three Excel files
+UNIT_ALIASES = {
+    "abay": "abai",
+    "zhetisu": "zhetisy",
+    "southkazakhstanregion": "ontustikkazakhstan",
+    "kostanay": "kostanai",
+}
 
 
 def region_name(text):
@@ -80,6 +85,15 @@ def region_name(text):
         if re.search(pattern, t):
             return name
     return None
+
+
+def unit_key(text):
+    """Normalised label used to join the three tables (fixes lookalike letters and spellings)."""
+    t = str(text).lower()
+    if re.search("[a-z]", t):
+        t = t.translate(LOOKALIKES)
+    t = re.sub(r"[\W\d_]+", "", t)
+    return UNIT_ALIASES.get(t, t)
 
 
 def inspect():
@@ -116,15 +130,20 @@ def load_table(key):
         seen.add(label)
         for col, year in years.items():
             value = re.sub(r"\s", "", str(r[col])).replace(",", ".")
-            rows.append((region, label, year, pd.to_numeric(value, errors="coerce")))
+            rows.append((region, unit_key(label), year, pd.to_numeric(value, errors="coerce")))
     print(f"{key}: matched rows -> {sorted(seen)}")
-    return pd.DataFrame(rows, columns=["region", "label", "year", key])
+    return pd.DataFrame(rows, columns=["region", "unit", "year", key])
 
 
 def load_stats():
-    keys = ["region", "label", "year"]
+    keys = ["region", "unit", "year"]
     gross, yld, area = (load_table(k) for k in ("gross", "yield", "area"))
     df = gross.merge(yld, on=keys, how="outer").merge(area, on=keys, how="outer")
+
+    have = df.groupby("unit")[["gross", "yield", "area"]].count()
+    print("\nUnits missing a whole table (should only be mangystau):")
+    print(have[(have == 0).any(axis=1)])
+
     # Merged regions: sum gross and area, take area-weighted yield
     df["w"] = df["yield"] * df["area"]
     df["wa"] = df["area"].where(df["w"].notna())
@@ -223,10 +242,11 @@ def load_ndvi():
 
 
 def correlations(df, features):
-    cols = ["gross", "yield"] + features
+    # d_yield = year-over-year change, the target the models actually predict
+    cols = ["gross", "yield", "d_yield"] + features
     within = df[cols] - df.groupby("region")[cols].transform("mean")
     rows = []
-    for target in ["yield", "gross"]:
+    for target in ["yield", "d_yield", "gross"]:
         for f in features:
             rows.append({"target": target, "feature": f,
                          "pearson": df[f].corr(df[target]),
@@ -250,132 +270,153 @@ def correlations(df, features):
     fig.savefig(OUT / "correlation_heatmap.png", dpi=200)
 
 
-def fit_ridge(train, test, features, alpha):
-    regions = sorted(COORDS)
-
-    def design(d):
-        dummies = pd.get_dummies(pd.Categorical(d.region, categories=regions), dtype=float)
-        return np.hstack([d[features].to_numpy(), dummies.to_numpy()])
-
-    model = make_pipeline(StandardScaler(), Ridge(alpha=alpha))
-    model.fit(design(train), train["yield"])
-    return model.predict(design(test))
+def score_by_region(preds, label, models):
+    rows = []
+    for region, g in preds.groupby("region"):
+        base = mean_squared_error(g["yield"], g["persistence"])
+        for name in models:
+            mse = mean_squared_error(g["yield"], g[name])
+            rows.append({
+                "feature_set": label, "region": region, "model": name, "n": len(g),
+                "mean_yield": g["yield"].mean(),
+                "RMSE": mse ** 0.5,
+                "RMSE_pct_of_mean": 100 * mse ** 0.5 / g["yield"].mean(),
+                "MAE": mean_absolute_error(g["yield"], g[name]),
+                "skill_vs_persistence": 1 - mse / base if base > 0 else np.nan,
+            })
+    return pd.DataFrame(rows)
 
 
 def evaluate_residual(df, features, label="full"):
-  """Predict yield change (y_t - y_{t-1}) with strict expanding window.
+    """Predict yield change (y_t - y_{t-1}) with strict expanding window.
 
-  Adds y_{t-1} back before scoring so RMSE/MAE/R2 stay in native yield units.
-  """
-  candidates = {
-    "ridge": [
-          make_pipeline(StandardScaler(), Ridge(alpha=a))
-          for a in np.logspace(0, 4, 21)  # stronger shrinkage for small panels
-    ],
-    "random_forest": [
-          RandomForestRegressor(
-              n_estimators=200,
-              max_depth=d,
-              min_samples_leaf=leaf,
-              max_features=0.6,
-              random_state=42,
-          )
-          for d, leaf in product([1, 2, 3], [5, 10, 15])
-    ],
-    "hgb": [
-        HistGradientBoostingRegressor(
-            max_depth=d,
-            learning_rate=lr,
-            max_iter=n,
-            min_samples_leaf=leaf,
-            l2_regularization=lam,
-            random_state=42,
-        )
-        for d, lr, n, leaf, lam in product(
-            [1, 2], [0.02, 0.05], [30, 60, 100], [10, 20], [5.0, 20.0]
-        )
-    ],
-      "catboost": [
-        CatBoostRegressor(
-            depth=d,
-            learning_rate=lr,
-            iterations=n,
-            l2_leaf_reg=reg,
-            random_seed=42,
-            verbose=0,
-        )
-        for d, lr, n, reg in product([2, 3], [0.03, 0.05], [50, 100], [3.0, 10.0])
-    ],
-  }
+    Adds y_{t-1} back before scoring so RMSE/MAE/R2 stay in native yield units.
+    Returns (overall scores, per-region scores).
+    """
+    candidates = {
+        "ridge": [
+            make_pipeline(StandardScaler(), Ridge(alpha=a))
+            for a in np.logspace(0, 4, 21)  # stronger shrinkage for small panels
+        ],
+        "random_forest": [
+            RandomForestRegressor(
+                n_estimators=200,
+                max_depth=d,
+                min_samples_leaf=leaf,
+                max_features=0.6,
+                random_state=42,
+            )
+            for d, leaf in product([1, 2, 3], [5, 10, 15])
+        ],
+        "hgb": [
+            HistGradientBoostingRegressor(
+                max_depth=d,
+                learning_rate=lr,
+                max_iter=n,
+                min_samples_leaf=leaf,
+                l2_regularization=lam,
+                random_state=42,
+            )
+            for d, lr, n, leaf, lam in product(
+                [1, 2], [0.02, 0.05], [30, 60, 100], [10, 20], [5.0, 20.0]
+            )
+        ],
+        "catboost": [
+            CatBoostRegressor(
+                depth=d,
+                learning_rate=lr,
+                iterations=n,
+                l2_leaf_reg=reg,
+                random_seed=42,
+                verbose=0,
+            )
+            for d, lr, n, reg in product([2, 3], [0.03, 0.05], [50, 100], [3.0, 10.0])
+        ],
+    }
 
-  def X_mat(d):
-    return d[features].to_numpy(dtype=float)
+    def X_mat(d):
+        return d[features].to_numpy(dtype=float)
 
-  def fit_predict_delta(model, train, test):
-    y_train_delta = (train["yield"] - train["yield_lag1"]).to_numpy()
-    m = clone(model).fit(X_mat(train), y_train_delta)
-    return m.predict(X_mat(test)) + test["yield_lag1"].to_numpy()
+    def fit_predict_delta(model, train, test):
+        y_train_delta = (train["yield"] - train["yield_lag1"]).to_numpy()
+        m = clone(model).fit(X_mat(train), y_train_delta)
+        return m.predict(X_mat(test)) + test["yield_lag1"].to_numpy()
 
-  def tune(models, train):
-    val_years = sorted(train.year.unique())[-4:]
+    def tune(models, train):
+        val_years = sorted(train.year.unique())[-4:]
 
-    def err(m):
-      return np.mean([
-          mean_squared_error(
-              train[train.year == y]["yield"],
-              fit_predict_delta(m, train[train.year < y], train[train.year == y]),
-          )
-          for y in val_years
-      ])
+        def err(m):
+            return np.mean([
+                mean_squared_error(
+                    train[train.year == y]["yield"],
+                    fit_predict_delta(m, train[train.year < y], train[train.year == y]),
+                )
+                for y in val_years
+            ])
 
-    return min(models, key=err)
+        return min(models, key=err)
 
-  preds = []
-  test_years = sorted(y for y in df.year.unique() if y >= FIRST_TEST_YEAR)
-  for year in test_years:
-    print(f"[{label}] Testing {year}...", flush=True)
-    train, test = df[df.year < year], df[df.year == year]
-    p = test[["region", "year", "yield"]].copy()
-    p["persistence"] = test["yield_lag1"]
-    for name, models in candidates.items():
-      best = tune(models, train)
-      p[name] = fit_predict_delta(best, train, test)
-    preds.append(p)
+    preds = []
+    test_years = sorted(y for y in df.year.unique() if y >= FIRST_TEST_YEAR)
+    for year in test_years:
+        print(f"[{label}] Testing {year}...", flush=True)
+        train, test = df[df.year < year], df[df.year == year]
+        p = test[["region", "year", "yield"]].copy()
+        p["persistence"] = test["yield_lag1"]
+        for name, models in candidates.items():
+            best = tune(models, train)
+            p[name] = fit_predict_delta(best, train, test)
+        preds.append(p)
 
-  preds = pd.concat(preds, ignore_index=True)
-  preds.to_csv(OUT / f"predictions_{label}.csv", index=False)
+    preds = pd.concat(preds, ignore_index=True)
+    preds.to_csv(OUT / f"predictions_{label}.csv", index=False)
 
-  base_mse = mean_squared_error(preds["yield"], preds["persistence"])
-  rows = []
-  for name in ["persistence", *candidates]:
-    mse = mean_squared_error(preds["yield"], preds[name])
-    rows.append({
-        "feature_set": label,
-        "model": name,
-        "RMSE": mse**0.5,
-        "MAE": mean_absolute_error(preds["yield"], preds[name]),
-        "R2": r2_score(preds["yield"], preds[name]),
-        "skill_vs_persistence": 1 - mse / base_mse,
-    })
-  return pd.DataFrame(rows)
+    model_names = ["persistence", *candidates]
+    base_mse = mean_squared_error(preds["yield"], preds["persistence"])
+    rows = []
+    for name in model_names:
+        mse = mean_squared_error(preds["yield"], preds[name])
+        rows.append({
+            "feature_set": label,
+            "model": name,
+            "RMSE": mse ** 0.5,
+            "MAE": mean_absolute_error(preds["yield"], preds[name]),
+            "R2": r2_score(preds["yield"], preds[name]),
+            "skill_vs_persistence": 1 - mse / base_mse,
+        })
+
+    by_region = score_by_region(preds, label, model_names)
+    by_region.to_csv(OUT / f"per_region_{label}.csv", index=False)
+    return pd.DataFrame(rows), by_region
 
 
 def main():
     OUT.mkdir(exist_ok=True)
     stats = load_stats()
-    df = stats.merge(load_weather(), on=["region", "year"]).merge(load_ndvi(), on=["region", "year"])
+
+    weather, ndvi = load_weather(), load_ndvi()
+    print("\nRegions with yield+area:", sorted(stats.dropna(subset=["yield", "area"]).region.unique()))
+    print("Regions in weather:", sorted(weather.region.unique()))
+    print("Regions in NDVI:", sorted(ndvi.region.unique()))
+    df = stats.merge(weather, on=["region", "year"]).merge(ndvi, on=["region", "year"])
+    print("After weather+NDVI merge:", df.region.nunique(), "regions,", len(df), "rows")
 
     # Lags come from the previous calendar year, not just the previous row
     prev = stats[["region", "year", "yield", "area"]].assign(year=lambda x: x.year + 1)
     df = df.merge(prev.rename(columns={"yield": "yield_lag1", "area": "area_lag1"}), on=["region", "year"])
+    print("\nMissing values per region before dropna:")
+    print(df.isna().groupby(df.region).sum().loc[lambda x: x.sum(axis=1) > 0])
     df = df.replace([np.inf, -np.inf], np.nan).dropna().sort_values(["year", "region"])
+    df["d_yield"] = df["yield"] - df["yield_lag1"]
     df.to_csv(OUT / "dataset.csv", index=False)
     print(f"\nDataset: {len(df)} rows, {df.region.nunique()} regions, {df.year.min()}-{df.year.max()}")
+    print("Rows per region:", df.groupby("region").size().to_dict())
 
     climate = ["temp_season", "temp_june_july", "heat_days", "rain_season",
                "rain_june_july", "rain_oct_mar", "humidity_season",
                "humidity_june_july", "ndvi_mean", "ndvi_max", "ndvi_anomaly"]
     correlations(df, climate + ["area", "area_lag1", "yield_lag1"])
+
     lags_only = ["area_lag1", "yield_lag1"]
     weather_feats = [
         "temp_season", "temp_june_july", "heat_days",
@@ -384,15 +425,29 @@ def main():
     ]
     ndvi_feats = ["ndvi_mean", "ndvi_max", "ndvi_anomaly"]
 
-    ablation = pd.concat([
-        evaluate_residual(df, lags_only, label="1_lags_only"),
-        evaluate_residual(df, lags_only + weather_feats, label="2_lags_weather"),
-        evaluate_residual(df, lags_only + weather_feats + ndvi_feats, label="3_lags_weather_ndvi"),
-    ], ignore_index=True)
+    sets = {
+        "1_lags_only": lags_only,
+        "2_lags_weather": lags_only + weather_feats,
+        "3_lags_weather_ndvi": lags_only + weather_feats + ndvi_feats,
+    }
+    results = [evaluate_residual(df, feats, label=name) for name, feats in sets.items()]
+    ablation = pd.concat([r[0] for r in results], ignore_index=True)
+    per_region = pd.concat([r[1] for r in results], ignore_index=True)
 
     ablation.to_csv(OUT / "ablation_scores.csv", index=False)
+    per_region.to_csv(OUT / "per_region_scores.csv", index=False)
     print("\n3-Stage Ablation (Residual Target: y_t - y_{t-1})\n")
     print(ablation.round(3).to_string(index=False))
+
+    full = per_region[per_region.feature_set == "3_lags_weather_ndvi"]
+    skill = full.pivot(index="region", columns="model", values="skill_vs_persistence")
+    rmse_pct = full.pivot(index="region", columns="model", values="RMSE_pct_of_mean")
+    skill.to_csv(OUT / "per_region_skill_full.csv")
+    rmse_pct.to_csv(OUT / "per_region_rmse_pct_full.csv")
+    print("\nPer-region skill vs persistence (full feature set)\n")
+    print(skill.round(3).to_string())
+    print("\nPer-region RMSE as % of mean yield (full feature set)\n")
+    print(rmse_pct.round(1).to_string())
 
 
 if __name__ == "__main__":

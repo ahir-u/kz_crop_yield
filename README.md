@@ -26,3 +26,4 @@ kz_yield/
 ├── data/                  # Local Excel spreadsheets and NDVI CSV (not committed if large/private)
 ├── weather_openmeteo/     # Cached daily Open-Meteo ERA5 CSVs per region
 └── results/               # Generated CSVs and plots (correlations, predictions, ablation scores)
+```
