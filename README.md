@@ -96,7 +96,3 @@ Persistence is identical across stages (it uses no features), so it is listed on
 - **Spatial approximation:** Weather is sampled at a single representative coordinate per region.
 - **In-season features:** April–August weather and NDVI reflect in-season conditions, not pre-planting forecasts.
 - **R² inflation:** R² is computed on native yield levels, so it is high even for persistence. Skill vs. persistence is the more informative metric.
-
-## Conference
-
-2027 IEEE 4th International Student Conference on Digital Generation, Astana, Kazakhstan.
