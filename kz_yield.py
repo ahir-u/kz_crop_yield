@@ -7,7 +7,6 @@ Step 2:   set FILES below, then: python3 kz_yield.py
 """
 import re
 import sys
-import time
 from itertools import product
 from pathlib import Path
 
@@ -16,7 +15,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import requests
 from catboost import CatBoostRegressor
 from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
@@ -38,14 +36,6 @@ FIRST_TEST_YEAR = 2015
 SEASON = [4, 5, 6, 7, 8]          # April-August
 OUT = Path("results")
 
-# Approximate point in each region's farming zone (lat, lon), used for weather
-COORDS = {
-    "Akmola": (52.0, 70.0), "Aktobe": (50.3, 57.5), "Almaty": (44.0, 77.5),
-    "Atyrau": (47.5, 52.0), "West Kazakhstan": (51.0, 51.5), "Zhambyl": (43.1, 72.0),
-    "Karaganda": (50.0, 72.8), "Kostanay": (52.8, 63.5), "Kyzylorda": (44.8, 65.5),
-    "Mangystau": (44.0, 52.5), "Turkistan": (42.5, 69.0), "Pavlodar": (52.5, 76.5),
-    "North Kazakhstan": (54.2, 69.0), "East Kazakhstan": (50.3, 81.5),
-}
 
 # Regions created or separated later are merged into the old ones, so series stay comparable
 PATTERNS = [
@@ -152,93 +142,26 @@ def load_stats():
     g = g[["gross", "area", "yield"]].reset_index()
     return g[g.year.between(FIRST_YEAR, LAST_YEAR)]
 
-
-def fetch_daily(region, lat, lon):
-    """Daily Open-Meteo (ERA5) data for one region, cached so reruns skip the download."""
-    end = min(pd.Timestamp.today() - pd.Timedelta(days=7), pd.Timestamp(LAST_YEAR, 12, 31))
-    cache = Path("weather_openmeteo") / f"{region}.csv"
-    if cache.exists():
-        return pd.read_csv(cache, index_col=0, parse_dates=True)
-    print("Downloading weather:", region)
-    resp = requests.get(
-        "https://archive-api.open-meteo.com/v1/archive",
-        params={"latitude": lat, "longitude": lon,
-                "start_date": f"{FIRST_YEAR - 1}-10-01", "end_date": end.strftime("%Y-%m-%d"),
-                "daily": "temperature_2m_mean,temperature_2m_max,precipitation_sum,"
-                         "relative_humidity_2m_mean",
-                "models": "era5", "timezone": "auto"},
-        timeout=180)
-    if resp.status_code == 429:
-        sys.exit(f"Open-Meteo rate limit: {resp.text}\nRun again later; finished regions are saved.")
-    resp.raise_for_status()
-    d = pd.DataFrame(resp.json()["daily"])
-    d.index = pd.to_datetime(d.pop("time"))
-    cache.parent.mkdir(exist_ok=True)
-    d.to_csv(cache)
-    time.sleep(65)  # long requests count as many calls, so stay under the per-minute limit
-    return d
+WEATHER_FILE = Path("data/weather_seasonal.csv")
+NDVI_FILE = Path("data/kaz_ndvi_cropland.csv")
 
 
-def load_weather():
-    frames = []
-    for region, (lat, lon) in COORDS.items():
-        d = fetch_daily(region, lat, lon)
-        for year in sorted(set(d.index.year)):
-            s = d[(d.index.year == year) & d.index.month.isin(SEASON)]
-            w = d[f"{year - 1}-10-01":f"{year}-03-31"]
-            if len(s) < 150 or s.isna().any().any():
-                continue  # incomplete season
-            jj = s[s.index.month.isin([6, 7])]
-            frames.append({
-                "region": region, "year": year,
-                "temp_season": s.temperature_2m_mean.mean(),
-                "temp_june_july": jj.temperature_2m_mean.mean(),
-                "heat_days": int((s.temperature_2m_max > 30).sum()),
-                "rain_season": s.precipitation_sum.sum(),
-                "rain_june_july": jj.precipitation_sum.sum(),
-                "rain_oct_mar": w.precipitation_sum.sum(min_count=150),
-                "humidity_season": s.relative_humidity_2m_mean.mean(),
-                "humidity_june_july": jj.relative_humidity_2m_mean.mean(),
-            })
-    return pd.DataFrame(frames)
+def load_weather() -> pd.DataFrame:
+    if not WEATHER_FILE.exists():
+        raise FileNotFoundError(f"{WEATHER_FILE} not found. Run `python3 fetch_weather.py` first.")
+    return pd.read_csv(WEATHER_FILE)
 
 
-def load_ndvi():
-    d = pd.read_csv(NDVI_FILE, low_memory=False)
-    d["date"] = pd.to_datetime(d["date"], errors="coerce", format="mixed")
-    for c in ["adm_level", "vim", "viq"]:
+def load_ndvi() -> pd.DataFrame:
+    if not NDVI_FILE.exists():
+        raise FileNotFoundError(f"{NDVI_FILE} not found. Run `python3 fetch_ndvi.py` first.")
+    d = pd.read_csv(NDVI_FILE)
+    d["year"] = pd.to_numeric(d["year"], errors="coerce")
+    for c in ["ndvi_mean", "ndvi_max", "ndvi_anomaly"]:
         d[c] = pd.to_numeric(d[c], errors="coerce")
-    d = d[d.date.notna()]
-    lvl1 = d[d.adm_level == 1]
-    lvl2 = d[d.adm_level == 2].assign(PCODE=lambda x: x.PCODE.str[:6])
-    d = pd.concat([lvl1, lvl2[~lvl2.PCODE.isin(lvl1.PCODE)]])
+    return d.dropna(subset=["region", "year", "ndvi_mean", "ndvi_max", "ndvi_anomaly"])
 
-    # The file has region codes only, so you map them to names once
-    mapfile = Path("pcode_map.csv")
-    if not mapfile.exists():
-        pd.DataFrame({"PCODE": sorted(d.PCODE.dropna().unique()), "region": ""}).to_csv(mapfile, index=False)
-        sys.exit("Created pcode_map.csv. Fill in the region name for each PCODE "
-                 "(see HDX 'Kazakhstan - Subnational Administrative Boundaries'), then run again.")
-    m = pd.read_csv(mapfile)
-    m["region"] = m["region"].map(region_name)
-    if m.region.isna().all():
-        sys.exit("pcode_map.csv has no recognised region names yet.")
-    d = d.merge(m.dropna(), on="PCODE")
-    d = d[d.date.dt.month.isin(SEASON)]
-    d["year"] = d.date.dt.year
-    if "n_pixels" in d:
-        d["weight"] = pd.to_numeric(d["n_pixels"], errors="coerce")
-    else:
-        d["weight"] = 1.0
-    # pixel-weighted average across merged regions, per date
-    for c in ["vim", "viq"]:
-        d[c + "_w"] = d[c] * d.weight
-    g = d.groupby(["region", "year", "date"])[["vim_w", "viq_w", "weight"]].sum()
-    g = g[["vim_w", "viq_w"]].div(g.weight, axis=0)
-    out = g.groupby(["region", "year"]).agg(
-        ndvi_mean=("vim_w", "mean"), ndvi_max=("vim_w", "max"),
-        ndvi_anomaly=("viq_w", "mean"), n=("vim_w", "size"))
-    return out[out.n >= 12].drop(columns="n").reset_index()  # near-complete seasons only
+
 
 
 def correlations(df, features):
