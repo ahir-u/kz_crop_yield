@@ -3,7 +3,4 @@ cat << 'EOF' > .gitignore
 __pycache__/
 *.py[cod]
 .DS_Store
-data/
-weather_openmeteo/
-results/
 EOF
