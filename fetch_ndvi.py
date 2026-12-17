@@ -19,7 +19,7 @@ NAME_MAP = {
     "Jambylslkaya": "Zhambyl",
     "Karagandinskaya": "Karaganda",
     "Kustanayskaya": "Kostanay",
-    "Kzylordinskaya": "Kyzylorda",
+    "Kyzylordinskaya": "Kyzylorda",
     "Mangistauskaya": "Mangystau",
     "Pavlodarskaya": "Pavlodar",
     "Severo-kazachstanskaya": "North Kazakhstan",
@@ -123,7 +123,7 @@ def build_ndvi() -> pd.DataFrame:
                 ]).reduceRegion(
                     reducer=ee.Reducer.mean(),
                     geometry=geom,
-                    scale=1000,
+                    scale=250,
                     maxPixels=1e8,
                     bestEffort=True,
                 )
