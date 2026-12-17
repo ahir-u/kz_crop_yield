@@ -49,25 +49,32 @@ def build_ndvi() -> pd.DataFrame:
     )
 
     clim_mean = modis.filterDate(f"{FIRST_YEAR}-01-01", "2021-01-01").mean()
+    years_list = ee.List.sequence(FIRST_YEAR, LAST_YEAR)
 
+    features = gaul1.getInfo()["features"]
     rows = []
-    for feat in gaul1.getInfo()["features"]:
+
+    for feat in features:
         adm1 = feat["properties"]["ADM1_NAME"]
         region = NAME_MAP.get(adm1)
         if not region:
             continue
+
+        print(f"Fetching {region} ({FIRST_YEAR}-{LAST_YEAR})...", flush=True)
         geom = ee.Feature(feat).geometry()
 
-        for year in range(FIRST_YEAR, LAST_YEAR + 1):
-            yr_col = modis.filterDate(f"{year}-04-01", f"{year}-08-31")
-            if yr_col.size().getInfo() < 8:
-                continue
+        def per_year(yr):
+            yr = ee.Number(yr)
+            start = ee.Date.fromYMD(yr, 4, 1)
+            end = ee.Date.fromYMD(yr, 8, 31)
+            yr_col = modis.filterDate(start, end)
+            count = yr_col.size()
 
             yr_mean_img = yr_col.mean()
             yr_max_img = yr_col.max()
             anom_img = yr_mean_img.subtract(clim_mean)
 
-            stats_dict = (
+            stats = (
                 ee.Image.cat([
                     yr_mean_img.rename("ndvi_mean"),
                     yr_max_img.rename("ndvi_max"),
@@ -80,15 +87,31 @@ def build_ndvi() -> pd.DataFrame:
                     maxPixels=1e8,
                     bestEffort=True,
                 )
-                .getInfo()
             )
-            rows.append({
-                "region": region,
-                "year": year,
-                "ndvi_mean": stats_dict.get("ndvi_mean"),
-                "ndvi_max": stats_dict.get("ndvi_max"),
-                "ndvi_anomaly": stats_dict.get("ndvi_anomaly"),
-            })
+
+            return ee.Feature(
+                None,
+                {
+                    "region": region,
+                    "year": yr,
+                    "count": count,
+                    "ndvi_mean": stats.get("ndvi_mean"),
+                    "ndvi_max": stats.get("ndvi_max"),
+                    "ndvi_anomaly": stats.get("ndvi_anomaly"),
+                },
+            )
+
+        fc_result = ee.FeatureCollection(years_list.map(per_year)).getInfo()
+        for item in fc_result["features"]:
+            props = item["properties"]
+            if (props.get("count") or 0) >= 8:
+                rows.append({
+                    "region": props["region"],
+                    "year": int(props["year"]),
+                    "ndvi_mean": props.get("ndvi_mean"),
+                    "ndvi_max": props.get("ndvi_max"),
+                    "ndvi_anomaly": props.get("ndvi_anomaly"),
+                })
 
     return pd.DataFrame(rows)
 
