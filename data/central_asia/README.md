@@ -1,14 +1,18 @@
-# Central Asia grain yield dataset
+# Central Asia wheat and grain yield dataset
 
-Region-level grain yield with matched weather and cropland NDVI for Kazakhstan, Kyrgyzstan, Tajikistan, and Uzbekistan: **35 regions, 526 region-years, 2007-2025**.
+Region-level wheat and grain yield with matched weather and cropland NDVI.
 
-**Start here:** `all_countries.csv` is the final table. [`run_models.ipynb`](../../notebooks/run_models.ipynb) reruns the models in Colab.
+- **Wheat** (used in the paper): Kazakhstan, Kyrgyzstan, and Uzbekistan, **32 regions, 508 region-years, 2007-2025**.
+- **All grain crops**: the same countries and Tajikistan, **35 regions, 526 region-years**.
+
+**Start here:** `wheat_yields.csv` holds the wheat yields and `all_countries.csv` the weather, NDVI, and grain yields. [`run_models.ipynb`](../../notebooks/run_models.ipynb) reruns the models in Colab.
 
 | File | Contents |
 |---|---|
-| `all_countries.csv` | Final table for all four countries |
-| `central_asia_grain_yields.csv` | Yield history for Kyrgyzstan, Tajikistan, and Uzbekistan |
-| `kz_yield_weather.csv` | Kazakhstan yield and weather, 12 regions, 2005-2025 |
+| `wheat_yields.csv` | Wheat yield (c/ha) by region and year: Kazakhstan 2004-2025, Kyrgyzstan 2011-2025, Uzbekistan 2010-2024 |
+| `all_countries.csv` | Final table for all four countries: grain yield, weather, and NDVI |
+| `central_asia_grain_yields.csv` | Grain and wheat yield history for Kyrgyzstan, Tajikistan, and Uzbekistan |
+| `kz_yield_weather.csv` | Kazakhstan grain yield and weather, 12 regions, 2005-2025 |
 | `ca_dataset.csv` | Kyrgyzstan, Tajikistan, and Uzbekistan before GBAO is removed |
 | `ca_ndvi_cropland.csv` | April-August cropland NDVI, 2004-2025, without Kazakhstan |
 | `../kaz_ndvi_cropland.csv` | April-August cropland NDVI for Kazakhstan |
@@ -33,16 +37,17 @@ Region-level grain yield with matched weather and cropland NDVI for Kazakhstan, 
 
 ## Notes
 
-- Grain includes legumes in Kazakhstan and Tajikistan. Uzbek yield is production divided by sown area.
+- Grain includes legumes in Kazakhstan and Tajikistan. Uzbek yields (wheat and grain) are production divided by sown area.
+- Kazakh wheat for merged regions: the area of each part is its wheat harvest divided by its wheat yield, and the merged yield is total harvest divided by total area.
 - Do not use `d_yield`, or the same year's production and area, as model inputs: they contain the answer.
 - Left out of the final table: Mangystau (no grain data), Atyrau (at most 1,170 ha harvested, unstable yield), and GBAO (weather point in high mountains).
 - Kazakh regions created in 2018 or later are merged back into their former regions.
 
 ## Sources
 
-- Kazakhstan: Bureau of National Statistics, from the Excel files in `data/`
+- Kazakhstan: Bureau of National Statistics, from the Excel files in `data/` (grain block and its "of them: wheat" block)
 - Kyrgyzstan: [data.gov.kg](https://data.gov.kg/dataset/ec05a22d-0d61-47e6-8f97-68b7e032cc69)
-- Uzbekistan: National Statistics Committee, CC BY 4.0, [production](https://api.siat.stat.uz/media/uploads/sdmx/sdmx_data_275.xlsx), [sown area](https://api.siat.stat.uz/media/uploads/sdmx/sdmx_data_2038.xlsx)
+- Uzbekistan: National Statistics Committee, CC BY 4.0. Grain: [production](https://api.siat.stat.uz/media/uploads/sdmx/sdmx_data_275.xlsx), [sown area](https://api.siat.stat.uz/media/uploads/sdmx/sdmx_data_2038.xlsx). Wheat: [production](https://api.siat.stat.uz/media/uploads/sdmx/sdmx_data_1458.xlsx), [sown area](https://api.siat.stat.uz/media/uploads/sdmx/sdmx_data_2761.xlsx)
 - Tajikistan: Agency on Statistics, [Regions 2025](https://www.stat.tj/wp-content/uploads/2026/02/regiony-solona-2025.pdf), [Regions 2026](https://www.stat.tj/wp-content/uploads/2026/10/maket-regiony-solona-2026-.pdf)
 - Weather: [Open-Meteo](https://open-meteo.com) archive, ERA5, CC BY 4.0
 - NDVI: MODIS MOD13Q1 v061, masked with the ESA WorldCover v200 cropland class
