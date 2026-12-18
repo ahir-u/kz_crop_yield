@@ -2,7 +2,7 @@
 
 Region-level grain yield with matched weather and cropland NDVI for Kazakhstan, Kyrgyzstan, Tajikistan, and Uzbekistan: **35 regions, 526 region-years, 2007-2025**.
 
-**Start here:** `all_countries.csv` is the final table. `notebooks/run_models.ipynb` reruns the models in Colab.
+**Start here:** `all_countries.csv` is the final table. [`run_models.ipynb`](../../notebooks/run_models.ipynb) reruns the models in Colab.
 
 | File | Contents |
 |---|---|
@@ -12,10 +12,11 @@ Region-level grain yield with matched weather and cropland NDVI for Kazakhstan, 
 | `ca_dataset.csv` | Kyrgyzstan, Tajikistan, and Uzbekistan before GBAO is removed |
 | `ca_ndvi_cropland.csv` | April-August cropland NDVI, 2004-2025, without Kazakhstan |
 | `../kaz_ndvi_cropland.csv` | April-August cropland NDVI for Kazakhstan |
+| `ndvi_june.csv` | Mean and maximum cropland NDVI from 1 April to 20 June, 2004-2025, all four countries, for the 30 June forecast |
 | `ca_weather_seasonal.csv`, `weather_openmeteo/` | Seasonal and daily weather |
 | `ca_points.csv` | Weather point used for each region |
-| `../../notebooks/central_asia_dataset.ipynb` | Notebook that collects NDVI and weather |
-| `../../notebooks/run_models.ipynb` | Notebook that builds the features and tests the models |
+| [`notebooks/central_asia_dataset.ipynb`](../../notebooks/central_asia_dataset.ipynb) | Notebook that collects NDVI and weather |
+| [`notebooks/run_models.ipynb`](../../notebooks/run_models.ipynb) | Notebook that builds the features and tests the models |
 
 ## Columns of `all_countries.csv`
 
