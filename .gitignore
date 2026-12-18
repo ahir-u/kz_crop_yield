@@ -1,6 +1,5 @@
-cd /Users/adiya/Desktop/kz_yield
-cat << 'EOF' > .gitignore
 __pycache__/
 *.py[cod]
 .DS_Store
-EOF
+.ipynb_checkpoints/
+catboost_info/
